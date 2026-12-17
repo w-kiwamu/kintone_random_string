@@ -1,14 +1,13 @@
-//  https://w-kiwamu.github.io/kintone_random_string/rand.js
-
-//カスタマイズのポイント
-//ランダム文字列の長さ: generateSecureRandomString(8)の8を変更すれば、生成するランダム文字列の長さを調整可能。
-//対象フィールド: rand以外のフィールドコードを使う場合、record.rand.valueの部分を対応するフィールドコードに変更。
-//ボタンの位置: ヘッダーメニュー以外に配置したい場合、kintone.app.getHeaderSpaceElement()（ヘッダー上部）などを使用。
+// カスタマイズのポイント
+// ランダム文字列の長さ: generateSecureRandomString(8) の 8 を変更すれば、生成するランダム文字列の長さを調整可能。
+// 対象フィールド: rand 以外のフィールドコードを使う場合、クエリ内の 'rand' および record.rand.value 等の 'rand' を対応するフィールドコードに変更。
+// ボタンの位置: ヘッダーメニュー以外に配置したい場合、kintone.app.getHeaderSpaceElement()（ヘッダー上部）などを使用。
+// 対象範囲: 現在表示している一覧の絞り込み条件を無視して「アプリ全体」を対象にしたい場合は、baseCondition を使っている部分を削除。
 
 (function() {
     "use strict";
 
-    // 暗号学的に安全なランダム文字列生成関数　$がパスワードとして使えない様子なので排除
+    // 暗号学的に安全なランダム文字列生成関数（$がパスワードとして使えないため除外）
     function generateSecureRandomString(length) {
         const characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#%^&*';
         const array = new Uint8Array(length);
@@ -24,7 +23,7 @@
     kintone.events.on('app.record.index.show', function(event) {
         // 既にボタンが存在する場合は追加しない
         if (document.getElementById('generate_rand_button')) {
-            return;
+            return event;
         }
 
         // ボタンを作成
@@ -34,45 +33,74 @@
         button.style.marginLeft = '10px';
 
         // ボタンクリック時の処理
-        button.onclick = function() {
+        button.onclick = async function() {
             // 確認ダイアログ
-            if (!confirm('未入力のランダム文字列フィールドにランダムランダム文字列を生成して登録します。よろしいですか？')) {
+            if (!confirm('未入力のランダム文字列フィールドにランダム文字列を生成して登録します。よろしいですか？')) {
                 return;
             }
 
-            // 一覧からレコードを取得
-            const records = event.records;
-            const updates = [];
+            const originalText = button.textContent;
+            button.disabled = true; // 二重クリック防止
+            button.textContent = '生成中...';
 
-            // 未入力のrandフィールドを持つレコードを特定
-            records.forEach(function(record) {
-                if (!record.rand.value) { // randが未入力の場合
-                    const newPassword = generateSecureRandomString(8); // 8文字のランダム文字列生成
-                    updates.push({
-                        id: record.$id.value,
-                        record: {
-                            rand: { value: newPassword }
-                        }
+            const appId = kintone.app.getId();
+            const baseCondition = kintone.app.getQueryCondition();
+            let lastId = 0;
+            let totalUpdated = 0;
+
+            try {
+                while (true) {
+                    // 現在の一覧の絞り込み条件を引き継ぎつつ、randが空のレコードを100件ずつ取得
+                    let query = `rand = "" and $id > ${lastId}`;
+                    if (baseCondition) {
+                        query = `(${baseCondition}) and ${query}`;
+                    }
+                    query += ' order by $id asc limit 100';
+
+                    const getResp = await kintone.api(kintone.api.url('/k/v1/records', true), 'GET', {
+                        app: appId,
+                        query: query,
+                        fields: ['$id', 'rand']
                     });
+
+                    const records = getResp.records;
+                    if (records.length === 0) {
+                        break;
+                    }
+
+                    // 更新用データを作成
+                    const updates = records.map(function(record) {
+                        lastId = Math.max(lastId, Number(record.$id.value));
+                        return {
+                            id: record.$id.value,
+                            record: {
+                                rand: { value: generateSecureRandomString(8) }
+                            }
+                        };
+                    });
+
+                    // REST APIで一括更新（100件ずつ）
+                    await kintone.api(kintone.api.url('/k/v1/records', true), 'PUT', {
+                        app: appId,
+                        records: updates
+                    });
+
+                    totalUpdated += updates.length;
+                    button.textContent = `生成中... (${totalUpdated}件完了)`;
                 }
-            });
 
-            // 更新対象がない場合
-            if (updates.length === 0) {
-                alert('未入力のランダム文字列フィールドが見つかりませんでした。');
-                return;
+                if (totalUpdated === 0) {
+                    alert('未入力のランダム文字列フィールドが見つかりませんでした。');
+                } else {
+                    alert(`${totalUpdated}件のランダム文字列を生成・登録しました。一覧を更新します。`);
+                    location.reload(); // 一覧画面をリロード
+                }
+            } catch (err) {
+                alert('エラーが発生しました: ' + (err.message || JSON.stringify(err)));
+            } finally {
+                button.disabled = false;
+                button.textContent = originalText;
             }
-
-            // REST APIで一括更新
-            kintone.api(kintone.api.url('/k/v1/records', true), 'PUT', {
-                app: kintone.app.getId(),
-                records: updates
-            }).then(function(resp) {
-                alert('ランダム文字列を生成・登録しました。一覧を更新します。');
-                location.reload(); // 一覧画面をリロード
-            }).catch(function(err) {
-                alert('エラーが発生しました: ' + err.message);
-            });
         };
 
         // ボタンをヘッダーメニューに追加
